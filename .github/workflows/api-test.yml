@@ -1,0 +1,79 @@
+name: API-Test
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  api-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run Server and API Test
+        env:
+          PORT: 5001
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+        run: |
+          set +e
+
+          node server.js > server.log 2>&1 &
+          server_pid=$!
+
+          echo "Server PID: $server_pid"
+
+          tail -n 0 -f server.log &
+          watcher_pid=$!
+
+          server_ready=0
+
+          for i in {1..30}; do
+            if curl -fs "http://localhost:$PORT/health" > /dev/null; then
+              server_ready=1
+              echo "Server is ready"
+              break
+            fi
+
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              echo "Server stopped unexpectedly"
+              break
+            fi
+
+            sleep 2
+          done
+
+          test_status=0
+
+          if [ "$server_ready" -eq 1 ]; then
+            node api-test.js
+            test_status=$?
+          else
+            test_status=1
+          fi
+
+          echo "API Test finished: $test_status"
+          echo "Waiting for server to finish..."
+
+          wait "$server_pid"
+          server_status=$?
+
+          kill "$watcher_pid" 2>/dev/null
+          wait "$watcher_pid" 2>/dev/null
+
+          echo "Server finished: $server_status"
+
+          if [ "$test_status" -ne 0 ]; then
+            exit "$test_status"
+          fi
+
+          exit "$server_status"
